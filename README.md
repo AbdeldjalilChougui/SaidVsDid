@@ -24,7 +24,7 @@ pnpm start             # http://localhost:4630
 |---|---|
 | Open http://localhost:4630, type `cnn.com` and click **Check it** | Five steps light up live: evidence → policy → sandbox math → verdicts → report. Then you get a grade, each promise marked **contradicted**, **consistent** or **unclear** with the hosts that prove it, the trackers grouped by purpose, and a table of the Otari calls made. |
 | `pnpm scan healthline.com --user alice` | The same scan in the terminal, plus every Otari call: model asked and model served, tools, guardrail verdict, end-user budget. |
-| `pnpm test` | 7 tests for the evidence extractor, tracker matching, URL safety and JSON parsing. |
+| `pnpm test` | 15 tests for the evidence extractor, tracker matching, URL safety, scan limits and JSON parsing. |
 | Run it without `OTARI_API_KEY` | Offline mode: the evidence is the same, but reading and judging use simple rules instead of models. |
 
 ## How it uses Otari
@@ -64,9 +64,17 @@ pnpm start             # http://localhost:4630
 - No cookie banner is clicked. The check shows what a first-time visitor's browser is asked to load *before* consenting, which is what consent rules care about.
 - Models can misread a policy. Every verdict shows the quote and the hosts behind it, so a person can check it.
 
+- Only public addresses are scanned, and redirects are checked too. The name is resolved once for the check and again for the request, so a host that changes its DNS in between is not covered: do not run a public instance on a network with sensitive internal services.
+
+## Running it for other people
+
+- `SVD_SCANS_PER_HOUR` and `SVD_SCANS_PER_DAY` cap the scans per visitor and in total.
+- Set `SVD_PROXY_HOPS` to the number of proxies in front of the app. With the default, 0, the `X-Forwarded-For` header is ignored.
+- Some policies are built by JavaScript. To read them, install Playwright (`pnpm add playwright && pnpm exec playwright install chromium`).
+
 ## Built during the hackathon
 
-Everything was written on 2026-11-11 for Developers Wilding. The Otari integration is the core of the project, not an add-on.
+The app was written on 2026-11-11 for Developers Wilding; later fixes are in the [releases](https://github.com/AbdeldjalilChougui/SaidVsDid/releases). The Otari integration is the core of the project, not an add-on.
 
 ## License
 

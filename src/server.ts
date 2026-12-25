@@ -2,6 +2,8 @@
 import express from "express";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { normalizeUrl } from "./evidence.js";
+import { ScanLimiter, proxyHops } from "./limits.js";
 import { otariReady, OTARI_URL } from "./otari.js";
 import { roles, scan } from "./pipeline.js";
 
@@ -15,22 +17,18 @@ app.get("/api/config", async (_req, res) => {
   catch (e) { res.json({ mode: "otari", gateway: OTARI_URL, error: (e as Error).message }); }
 });
 
-// Public deployments: cap scans so the Otari credits can't be drained (per visitor per hour, and per day overall).
-const PER_HOUR = Number(process.env.SVD_SCANS_PER_HOUR || 5), PER_DAY = Number(process.env.SVD_SCANS_PER_DAY || 100);
-const hits = new Map<string, number[]>(); let day = { date: "", count: 0 };
-function allow(ip: string) {
-  const now = Date.now(), today = new Date().toISOString().slice(0, 10);
-  if (day.date !== today) day = { date: today, count: 0 };
-  const recent = (hits.get(ip) ?? []).filter((t) => now - t < 3_600_000);
-  if (recent.length >= PER_HOUR) return `You have used your ${PER_HOUR} scans for this hour. Try again later.`;
-  if (day.count >= PER_DAY) return "The demo's daily scan limit is reached. Try again tomorrow, or run it yourself from GitHub.";
-  recent.push(now); hits.set(ip, recent); day.count++;
-  return "";
-}
-app.set("trust proxy", true);
+const limiter = new ScanLimiter(Number(process.env.SVD_SCANS_PER_HOUR || 5), Number(process.env.SVD_SCANS_PER_DAY || 100));
+app.set("trust proxy", proxyHops(process.env.SVD_PROXY_HOPS));
 
 app.get("/api/scan", async (req, res) => {
-  const blocked = allow(req.ip ?? "?");
+  let invalid = "";
+  try { normalizeUrl(String(req.query.url ?? "")); } catch (e) { invalid = (e as Error).message; }
+  if (invalid) { // a typo should not use up one of the visitor's scans
+    res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    res.write(`data: ${JSON.stringify({ step: "error", status: "fail", detail: invalid })}\n\n`);
+    return res.end();
+  }
+  const blocked = limiter.take(req.ip ?? "?");
   if (blocked) {
     res.set({ "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
     res.write(`data: ${JSON.stringify({ step: "budget", status: "fail", detail: blocked })}\n\n`);

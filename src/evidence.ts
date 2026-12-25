@@ -1,5 +1,7 @@
 // What the site actually does: fetch its homepage and list every third-party resource it loads.
 // Deterministic (no AI), so the evidence can be re-checked by anyone.
+import { isIP } from "node:net";
+import { assertPublicHost, fetchPublic, isPrivateAddress } from "./net.js";
 import { SIGNATURES, matchTracker, siteOf, type TrackerCategory } from "./trackers.js";
 
 export interface ThirdParty { host: string; urls: string[]; tracker?: { company: string; category: TrackerCategory }; tags: string[] }
@@ -18,7 +20,9 @@ export function normalizeUrl(input: string) {
   const s = input.trim();
   const u = new URL(/^https?:\/\//i.test(s) ? s : `https://${s}`);
   if (!/^https?:$/.test(u.protocol)) throw new Error("only http(s) URLs");
-  if (/^(localhost|127\.|10\.|192\.168\.|169\.254\.|\[?::1)/.test(u.hostname)) throw new Error("private addresses are not scanned");
+  // Names are resolved and checked again before each request (see net.ts).
+  const host = u.hostname.replace(/^\[|\]$/g, "");
+  if (/(^|\.)localhost\.?$/.test(host) || (isIP(host) && isPrivateAddress(host))) throw new Error("private addresses are not scanned");
   return u.toString();
 }
 
@@ -82,20 +86,33 @@ export function summarize(url: string, finalUrl: string, status: number, html: s
   };
 }
 
+/** An error page or a file has no trackers, so grading it would call the site clean without having seen it. */
+export function assertHomepage(res: Pick<Response, "ok" | "status" | "headers">) {
+  if (!res.ok) throw new Error(`the site answered with HTTP ${res.status}, so its homepage could not be checked`);
+  const type = res.headers.get("content-type") ?? "";
+  if (type && !/html/i.test(type)) throw new Error(`the address returned ${type.split(";")[0]}, not a web page`);
+}
+
 export async function collectEvidence(input: string): Promise<{ evidence: Evidence; html: string }> {
   const url = normalizeUrl(input);
-  const res = await fetch(url, { headers: { "User-Agent": UA, Accept: "text/html,*/*" }, redirect: "follow", signal: AbortSignal.timeout(20_000) });
+  const res = await fetchPublic(url, { headers: { "User-Agent": UA, Accept: "text/html,*/*" } });
+  assertHomepage(res);
   const html = (await res.text()).slice(0, 3_000_000);
   const setCookies = typeof res.headers.getSetCookie === "function" ? res.headers.getSetCookie() : [];
   return { evidence: summarize(url, res.url || url, res.status, html, setCookies), html };
 }
 
-/** Fetches a policy page as plain text (used when the gateway's web fetch is not available). */
+/** Where Playwright and the browser come from. Both variables are optional: by default the installed package finds its own browser. */
+export function browserConfig(env: NodeJS.ProcessEnv = process.env) {
+  return { module: env.PLAYWRIGHT_MODULE || "playwright", launch: { headless: true, ...(env.CHROMIUM_PATH ? { executablePath: env.CHROMIUM_PATH } : {}) } };
+}
+
 /** Renders a JavaScript-built page in headless Chromium (used when the raw HTML is nearly empty). */
 async function renderText(url: string): Promise<string> {
-  const pw = process.env.PLAYWRIGHT_MODULE || "/home/djalil/.npm/_npx/9833c18b2d85bc59/node_modules/playwright/index.mjs";
-  const { chromium } = await import(pw);
-  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || "/home/djalil/.cache/ms-playwright/chromium-1248/chrome-linux64/chrome", headless: true });
+  await assertPublicHost(new URL(url).hostname);
+  const config = browserConfig();
+  const { chromium } = await import(config.module);
+  const browser = await chromium.launch(config.launch);
   try {
     const page = await browser.newPage({ userAgent: UA });
     await page.goto(url, { waitUntil: "domcontentloaded", timeout: 30_000 });
@@ -106,14 +123,24 @@ async function renderText(url: string): Promise<string> {
   }
 }
 
+let browserMissing = false;
+
+/** Fetches a policy page as plain text. Pages built by JavaScript are rendered when Playwright is installed. */
 export async function fetchText(url: string) {
   const raw = await fetchRawText(url);
   if (raw.length > 1500) return raw;
-  try { const rendered = await renderText(url); return rendered.length > raw.length ? rendered : raw; } catch { return raw; }
+  try {
+    const rendered = await renderText(url);
+    return rendered.length > raw.length ? rendered : raw;
+  } catch (err) {
+    if (!browserMissing) console.warn(`Could not render ${url}: ${(err as Error).message.split("\n")[0]}. Install playwright to read policies built by JavaScript.`);
+    browserMissing = true;
+    return raw;
+  }
 }
 
 async function fetchRawText(url: string) {
-  const res = await fetch(url, { headers: { "User-Agent": UA }, redirect: "follow", signal: AbortSignal.timeout(20_000) });
+  const res = await fetchPublic(url, { headers: { "User-Agent": UA } });
   const html = await res.text();
   return decodeEntities(html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>|<nav[\s\S]*?<\/nav>|<header[\s\S]*?<\/header>|<footer[\s\S]*?<\/footer>/gi, " ").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim().slice(0, 60_000);
 }

@@ -12,6 +12,9 @@ services:
         value: "22"
       - key: OTARI_API_KEY
         sync: false
+      # Proxies in front of the app. Too low: visitors share one hourly limit. Too high: the limit can be bypassed.
+      - key: SVD_PROXY_HOPS
+        value: "1"
       - key: SVD_SCANS_PER_HOUR
         value: "5"
       - key: SVD_SCANS_PER_DAY
